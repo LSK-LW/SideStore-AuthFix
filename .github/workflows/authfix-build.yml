@@ -1,0 +1,73 @@
+name: Build SideStore with SideSign PR 17
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authfix-personal-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout pinned SideStore source
+        uses: actions/checkout@v7
+        with:
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Use unmodified SideSign PR 17 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=1329dacc25dd49aeb37523c4befe3f1e9ca2cce8
+          git -C Dependencies/SideSign fetch --no-tags --depth=1 https://github.com/IntelRyzenYT/SideSign.git "$expected"
+          git -C Dependencies/SideSign checkout --detach "$expected"
+          test "$(git -C Dependencies/SideSign rev-parse HEAD)" = "$expected"
+          git -C Dependencies/SideSign submodule update --init --recursive
+          git submodule status --recursive
+
+      - name: Select upstream Xcode version
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "27.2"
+
+      - name: Install packaging tools
+        run: brew install ldid xcbeautify
+
+      - name: Build with upstream Makefile
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          NSUnbufferedIO=YES make -B build 2>&1 | xcbeautify --renderer github-actions
+          make fakesign
+          make ipa
+          test -s SideStore.ipa
+          unzip -tq SideStore.ipa
+          mv SideStore.ipa SideStore-0.7.0-AuthFix-PR17.ipa
+          shasum -a 256 SideStore-0.7.0-AuthFix-PR17.ipa > SHA256SUMS.txt
+          {
+            echo "SideStore source: $(git rev-parse HEAD)"
+            echo "SideSign source: $(git -C Dependencies/SideSign rev-parse HEAD)"
+            xcodebuild -version
+            unzip -p SideStore-0.7.0-AuthFix-PR17.ipa Payload/SideStore.app/Info.plist | plutil -p -
+          } > BUILD-INFO.txt
+
+      - name: Upload IPA and verification metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-0.7.0-AuthFix-PR17
+          path: |
+            SideStore-0.7.0-AuthFix-PR17.ipa
+            SHA256SUMS.txt
+            BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 14
